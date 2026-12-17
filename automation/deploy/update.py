@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run as the Compose owner from the SilverBullet project directory."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import datetime
 import fcntl
 import hashlib
@@ -62,13 +63,61 @@ def validate(release, manifest):
     require(re.fullmatch("https://github.com/" + REPO + "/actions/runs/[0-9]+", manifest["run"]), "Unexpected workflow URL")
 
 
+def download_image(api_url, path, meta):
+    """Reuse partial data by digest. Never pass a signed URL on the command line."""
+    expected = meta["digest"]
+    require(re.fullmatch(r"sha256:[a-f0-9]{64}", expected), "Missing archive digest")
+    cache = STORE / ("parts-" + expected[7:])
+    cache.mkdir(exist_ok=True)
+    signed = run("curl", "-fsS", "--connect-timeout", "8", "--max-time", "20", "--retry", "1",
+                 "--proto", "=https", "-H", "Accept: application/octet-stream", "-o", "/dev/null",
+                 "-w", "%{redirect_url}", api_url)
+    require(signed.startswith("https://release-assets.githubusercontent.com/") and
+            not any(c in signed for c in ('"', '\\', '\n', '\r')), "Unexpected asset redirect")
+    size, step = meta["size"], 512 * 1024
+    offsets = list(range(0, size, step))
+
+    def part(offset):
+        f = cache / str(offset)
+        end = min(offset + step, size)
+        for _ in range(4):
+            have = f.stat().st_size if f.exists() else 0
+            if have == end - offset:
+                return
+            require(have < end - offset, "Invalid partial length")
+            result = sp.run(["curl", "-fsS", "--proto", "=https", "--max-time", "80", "--connect-timeout",
+                             "8", "--range", f"{offset + have}-{end - 1}", "--max-filesize", str(end-offset-have),
+                             "--config", "-", "--write-out", "%{stderr}%{http_code}"],
+                            input=f'url = "{signed}"\n'.encode(), capture_output=True, timeout=95)
+            if result.stderr.endswith(b"206") and result.stdout and len(result.stdout) <= end-offset-have:
+                with f.open("ab") as output:
+                    output.write(result.stdout)
+            else:
+                time.sleep(1)
+        require(f.is_file() and f.stat().st_size == end-offset, "Incomplete archive range")
+
+    print("Downloading resumable release archive", size, "bytes")
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        for count, _ in enumerate(pool.map(part, offsets), 1):
+            if count % 12 == 0:
+                print("Verified range lengths", count, "/", len(offsets))
+    with path.open("wb") as output:
+        for offset in offsets:
+            output.write((cache / str(offset)).read_bytes())
+    shutil.rmtree(cache)
+
+
 def asset(release, name, path, limit, seconds):
     meta = next(a for a in release["assets"] if a["name"] == name)
     url = f"https://github.com/{REPO}/releases/download/{release['tag_name']}/{name}"
     require(meta["browser_download_url"] == url and 0 < meta["size"] <= limit, "Unexpected release asset")
     require(type(meta["id"]) is int and meta["id"] > 0, "Invalid asset ID")
     try:
-        download(f"{API}/releases/assets/{meta['id']}", path, limit, seconds, binary=True)
+        api_url = f"{API}/releases/assets/{meta['id']}"
+        if meta["size"] >= 2**20:
+            download_image(api_url, path, meta)
+        else:
+            download(api_url, path, limit, seconds, binary=True)
     except (RuntimeError, sp.TimeoutExpired):
         print("Asset API unavailable, retrying the release URL")
         download(url, path, limit, seconds, binary=True)
@@ -93,7 +142,7 @@ def obtain(release, m, tmp):
     image = m["image"]
     locked = IMAGE + "@" + m["digest"]
     try:
-        run("docker", "pull", "--platform=linux/amd64", locked, timeout=180)
+        run("docker", "pull", "--platform=linux/amd64", locked, timeout=55)
         run("docker", "tag", locked, image)
         print("Pulled pinned GHCR digest")
     except (RuntimeError, sp.TimeoutExpired):
