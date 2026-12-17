@@ -40,11 +40,23 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "stable"):
                 plan.plan()
 
+    def test_fallback_to_release_url(self):
+        from tempfile import TemporaryDirectory
+        tag = "3.0.1-tei.1"
+        url = f"https://github.com/{update.REPO}/releases/download/{tag}/release.json"
+        with TemporaryDirectory() as tmp, patch.object(update, "download", side_effect=[RuntimeError(), None]) as get:
+            path = Path(tmp)/"asset"
+            path.write_bytes(b"abc")
+            meta = dict(id=42, name="release.json", browser_download_url=url, size=3, digest="sha256:" + update.checksum(path))
+            update.asset(dict(tag_name=tag, assets=[meta]), "release.json", path, 100, 10)
+            self.assertEqual(get.call_args_list[0].args[0], update.API + "/releases/assets/42")
+            self.assertEqual(get.call_args_list[1].args[0], url)
+
     def test_archive_integrity(self):
         from tempfile import TemporaryDirectory
         tag = "3.0.1-tei.1"
         url = f"https://github.com/{update.REPO}/releases/download/{tag}/release.json"
-        meta = dict(name="release.json", browser_download_url=url, size=3, digest="sha256:" + "0"*64)
+        meta = dict(id=42, name="release.json", browser_download_url=url, size=3, digest="sha256:" + "0"*64)
         with TemporaryDirectory() as tmp, patch.object(update, "download"):
             path = Path(tmp)/"asset"
             path.write_bytes(b"bad")

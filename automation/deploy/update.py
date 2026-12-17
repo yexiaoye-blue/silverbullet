@@ -38,10 +38,11 @@ def run(*cmd, timeout=90):
     return p.stdout.strip()
 
 
-def download(url, dest, limit, seconds):
+def download(url, dest, limit, seconds, *, binary=False):
     run("curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https",
-        "--retry", "2", "--connect-timeout", "12", "--max-time", str(seconds),
-        "--max-filesize", str(limit), "--output", str(dest), url, timeout=seconds * 3 + 30)
+        *(["-H", "Accept: application/octet-stream"] if binary else []),
+        "--retry", "1", "--connect-timeout", "8", "--max-time", str(seconds),
+        "--max-filesize", str(limit), "--output", str(dest), url, timeout=seconds * 2 + 20)
     require(dest.stat().st_size <= limit, "Asset too large")
 
 
@@ -65,7 +66,12 @@ def asset(release, name, path, limit, seconds):
     meta = next(a for a in release["assets"] if a["name"] == name)
     url = f"https://github.com/{REPO}/releases/download/{release['tag_name']}/{name}"
     require(meta["browser_download_url"] == url and 0 < meta["size"] <= limit, "Unexpected release asset")
-    download(url, path, limit, seconds)
+    require(type(meta["id"]) is int and meta["id"] > 0, "Invalid asset ID")
+    try:
+        download(f"{API}/releases/assets/{meta['id']}", path, limit, seconds, binary=True)
+    except (RuntimeError, sp.TimeoutExpired):
+        print("Asset API unavailable, retrying the release URL")
+        download(url, path, limit, seconds, binary=True)
     require(path.stat().st_size == meta["size"] and "sha256:" + checksum(path) == meta["digest"], "Release asset checksum mismatch")
 
 
@@ -93,7 +99,7 @@ def obtain(release, m, tmp):
     except (RuntimeError, sp.TimeoutExpired):
         print("GHCR unavailable, verifying the matching GitHub release archive")
         archive = tmp / "image.tar.gz"
-        asset(release, archive.name, archive, 400 * 1024**2, 360)
+        asset(release, archive.name, archive, 400 * 1024**2, 240)
         require(checksum(archive) == m["sha256"], "Image checksum mismatch")
         with tarfile.open(archive) as tar:
             spec = json.load(tar.extractfile("manifest.json"))
