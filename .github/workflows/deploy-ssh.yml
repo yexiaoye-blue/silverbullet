@@ -1,0 +1,40 @@
+name: Push SilverBullet image over SSH
+on:
+  workflow_call:
+    inputs:
+      release:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      approve:
+        description: 'Leave empty for a patch or same-version check. To approve a major/minor upgrade enter the exact latest TEI release tag.'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+concurrency:
+  group: silverbullet-ssh-delivery
+  cancel-in-progress: false
+jobs:
+  push:
+    if: github.repository == 'yexiaoye-blue/silverbullet' && github.ref == 'refs/heads/ci/auto-release'
+    runs-on: ubuntu-24.04
+    environment: silverbullet-ssh
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: automation
+      - name: Verify and stream the release to the restricted receiver
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SB_HOST_KEY: ${{ secrets.SB_HOST_KEY }}
+          SB_PUSH_KEY: ${{ secrets.SB_PUSH_KEY }}
+          SB_PUSH_TARGET: ${{ secrets.SB_PUSH_TARGET }}
+          EXPECTED: ${{ inputs.release }}
+          APPROVE: ${{ inputs.approve }}
+        run: bash automation/push.sh

@@ -3,6 +3,8 @@ on:
   schedule:
     - cron: '23 */6 * * *'
   workflow_dispatch:
+  repository_dispatch:
+    types: [upstream-stable]
   push:
     branches: [ci/auto-release]
     paths: ['automation/build.sh', 'automation/plan.py', 'automation/patches/**', '.github/workflows/stable.yml']
@@ -117,9 +119,16 @@ jobs:
           docker push "${IMAGE%:*}:latest"
           gh release edit "$RELEASE" --draft=false --latest
 
+  deploy:
+    needs: [plan, publish]
+    if: needs.publish.result == 'success'
+    uses: ./.github/workflows/deploy-ssh.yml
+    with:
+      release: ${{ needs.plan.outputs.release }}
+
   notify:
     if: failure()
-    needs: [plan, build, publish]
+    needs: [plan, build, publish, deploy]
     runs-on: ubuntu-24.04
     permissions:
       issues: write
@@ -128,7 +137,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          title='SilverBullet TEI automatic build failed'
+          title='SilverBullet TEI automatic release or deployment failed'
           existing=$(gh issue list --state open --search "in:title $title" --json title -q '.[].title')
           if ! grep -Fxq "$title" <<< "$existing"; then
             gh issue create --title "$title" --body "Check $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
