@@ -6,13 +6,15 @@
 
 [构建工作流](https://github.com/yexiaoye-blue/silverbullet/actions/workflows/stable.yml) 每 6 小时检查一次，也支持 Run workflow。首次发布从官方 3.0.1 开始。跳过已完整发布的版本，拒绝覆盖移动过的标签和发布降级版本。构建阶段只读，测试搜索组件、远程向量接口、管理界面和 amd64 Slim 容器。独立的发布任务推送 GHCR 标签和 latest，并将相同镜像的压缩包和校验信息上传 GitHub Release。服务器只按精确版本安装。
 
-新上游与补丁冲突时，构建会失败并创建去重的 Issue。修订补丁后，在干净的对应官方版本上用 `git apply --check` 验证。要重发已发布的同版上游，在 `automation/plan.py` 中递增 REV。先运行 `python3 -B automation/test_release.py` 和 `actionlint`。不覆盖旧 Release。处理完告警后关闭相应 Issue，以便后续失败时重新通知。
+新上游与补丁冲突时，构建会失败并创建去重的 Issue。修订补丁后，在干净的对应官方版本上用 `git apply --check` 验证。要重发已发布的同版上游，在 `automation/plan.py` 中递增 REV。先运行 `python3 -B -m unittest discover -s automation` 和 `actionlint`。不覆盖旧 Release。处理完告警后关闭相应 Issue，以便后续失败时重新通知。
+
+上游仓库的 release 事件不会直接触发 fork 的工作流。已预留 `repository_dispatch` 类型 `upstream-stable`，收到事件后仍从官方仓库核对稳定版，忽略事件中的版本和镜像地址。当前没有配置上游事件转发，保留 GitHub 侧定时检查。
 
 GitHub 定时任务可能延迟。公开仓库长时间没有活动会导致定时任务停用。请保留仓库的 Actions 和 Issues，并在停用后重新启用定时工作流。
 
 ## 自动部署
 
-发布成功后，Actions 通过[受限 SSH 推送工作流](https://github.com/yexiaoye-blue/silverbullet/actions/workflows/deploy-ssh.yml)将已校验的镜像包传给服务器上的 `auto/receive.py`。当前服务器的拉取定时器保持关闭，防止两套更新任务同时运行。两个入口共用文件锁、语义预检和切换回滚逻辑。相同版本再次送达时只验证，不重启服务。
+发布成功后，Actions 通过[受限 SSH 推送工作流](https://github.com/yexiaoye-blue/silverbullet/actions/workflows/deploy-ssh.yml)将已校验的镜像包传给服务器上的 `auto/receive.py`。北京机上已移除拉取定时器及对应的 systemd 服务，防止两套更新任务同时运行。两个入口共用文件锁、语义预检和切换回滚逻辑。相同版本再次送达时只验证，不重启服务。
 
 推送失败后可在推送工作流中手动运行，选择 `ci/auto-release` 分支。补丁更新留空 approve。跨主次版本时，先审核迁移说明，再填入最新发布的完整标签。上游版本不变时，构建工作流会跳过发布和推送。
 
@@ -28,7 +30,14 @@ GitHub 定时任务可能延迟。公开仓库长时间没有活动会导致定�
 
 ## 操作
 
-在服务器的 SilverBullet Compose 项目根目录运行以下命令。
+在服务器的 SilverBullet Compose 项目根目录检查推送结果。
+
+```bash
+docker compose ps silverbullet
+cat auto/state/installed.json
+```
+
+下列命令仅用于主动切回备用拉取方案且已安装 systemd 单元的环境。
 
 ```bash
 systemctl list-timers silverbullet-update.timer
