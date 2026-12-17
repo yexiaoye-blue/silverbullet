@@ -1,0 +1,135 @@
+name: SilverBullet stable with TEI
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+  push:
+    branches: [ci/auto-release]
+    paths: ['automation/build.sh', 'automation/plan.py', 'automation/patches/**', '.github/workflows/stable.yml']
+
+concurrency:
+  group: silverbullet-stable
+  cancel-in-progress: false
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    if: github.repository == 'yexiaoye-blue/silverbullet' && github.ref == 'refs/heads/ci/auto-release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
+      source: ${{ steps.check.outputs.source }}
+      release: ${{ steps.check.outputs.release }}
+      image: ${{ steps.check.outputs.image }}
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 automation/plan.py
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Prepare musl toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y musl-tools
+          rustup update stable --no-self-update
+          rustup target add x86_64-unknown-linux-musl --toolchain stable
+      - name: Apply patches, test and build amd64 slim
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          SOURCE: ${{ needs.plan.outputs.source }}
+          RELEASE: ${{ needs.plan.outputs.release }}
+          IMAGE: ${{ needs.plan.outputs.image }}
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+          CARGO_INCREMENTAL: '0'
+        run: bash automation/build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: tested-image
+          path: out/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  publish:
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      packages: write
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: tested-image
+      - name: Publish immutable version and verified fallback
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE: ${{ needs.plan.outputs.source }}
+          RELEASE: ${{ needs.plan.outputs.release }}
+          IMAGE: ${{ needs.plan.outputs.image }}
+        run: |
+          set -euo pipefail
+          docker load -i image.tar.gz
+          test "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE")" = "$GITHUB_SHA"
+          test "$(docker inspect -f '{{index .Config.Labels "cn.tcbit.silverbullet.upstream"}}' "$IMAGE")" = "$SOURCE"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
+          docker push "$IMAGE" | tee push.log
+          digest=$(grep -Eo 'digest: sha256:[a-f0-9]{64}' push.log | tail -1 | cut -d' ' -f2)
+          test -n "$digest"
+          run="$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
+          jq -n --arg tag "$RELEASE" --arg source "$SOURCE" --arg revision "$GITHUB_SHA" \
+            --arg tree "$(cat tree)" --arg image "$IMAGE" --arg digest "$digest" --arg run "$run" \
+            --arg sha256 "$(sha256sum image.tar.gz | cut -d' ' -f1)" \
+            '{tag:$tag,source:$source,revision:$revision,tree:$tree,image:$image,digest:$digest,run:$run,sha256:$sha256}' >release.json
+          if gh release view "$RELEASE" >/dev/null 2>&1; then
+            test "$(gh release view "$RELEASE" --json isDraft -q .isDraft)" = true
+          else
+            gh release create "$RELEASE" --draft --target "$GITHUB_SHA" --title "SilverBullet $RELEASE (amd64 slim)" \
+              --notes "$(printf 'Upstream commit: %s\n\nImage: %s@%s\n\nBuild: %s' "$SOURCE" "$IMAGE" "$digest" "$run")"
+          fi
+          gh release upload "$RELEASE" image.tar.gz release.json --clobber
+          docker tag "$IMAGE" "${IMAGE%:*}:latest"
+          docker push "${IMAGE%:*}:latest"
+          gh release edit "$RELEASE" --draft=false --latest
+
+  notify:
+    if: failure()
+    needs: [plan, build, publish]
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          title='SilverBullet TEI automatic build failed'
+          existing=$(gh issue list --state open --search "in:title $title" --json title -q '.[].title')
+          if ! grep -Fxq "$title" <<< "$existing"; then
+            gh issue create --title "$title" --body "Check $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
+          fi

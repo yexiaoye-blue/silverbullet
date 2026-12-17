@@ -1,0 +1,648 @@
+diff --git a/docs/Features/Search.md b/docs/Features/Search.md
+index f67d4d6..904694c 100644
+--- a/docs/Features/Search.md
++++ b/docs/Features/Search.md
+@@ -45,12 +45,12 @@ Where the index lives:
+ * On a site served with `silverbullet publish`, in memory only, rebuilt each time the server starts. Such a site has no semantic search. See [[Publishing#Search]].
+ 
+ # Semantic search
+-When enabled (default off), SilverBullet offers semantic search — search based on meaning. It runs an embedding model on the server itself (in Desktop, on your computer). Beyond downloading the model, no data leaves your server/desktop. On a server, an administrator turns it on in the dashboard. Desktop is covered under [[#SilverBullet Desktop]].
++When enabled (default off), SilverBullet offers semantic search — search based on meaning. The two built-in models run locally on the server or desktop. This fork also supports the optional [[#External Granite API]], which sends text to a separate service. On a server, an administrator turns it on in the dashboard. Desktop is covered under [[#SilverBullet Desktop]].
+ 
+ 1. In the dashboard, open **Settings** → **Search** and choose a model.
+ 2. To keep a space on full-text search only, open its settings, go to **Search** and uncheck **Semantic search**.
+ 
+-After selecting a model, it is downloaded once. Choosing a model turns semantic search on for every space by default. The dashboard asks first, saying how many spaces will build a semantic index.
++SilverBullet downloads a built-in model once when you select it. Choosing a model turns semantic search on for every space by default. The dashboard asks first, saying how many spaces will build a semantic index.
+ 
+ Once the semantic index is ready, a **Related Pages** panel becomes available (toggle it with `Navigate: Related Pages`). It lists up to 5 content pages, each with a formatted excerpt from its closest matching passage. From [[Reference/Space Lua]], `search.related()` returns the same list (see [[API/search]]).
+ 
+@@ -61,6 +61,25 @@ Granite Embedding 97M Multilingual R2 (IBM, Apache-2.0) is the recommended model
+ 
+ Semantic search is good at paraphrases, questions and other languages. For names, codes and exact wording, **All words** and **Exact phrase** stay the better choice.
+ 
++## External Granite API
++This fork can call a shared, OpenAI-compatible embeddings service. Build SilverBullet from this branch. The stock 3.0.1 image ignores these variables.
++
++**Privacy.** When selected, the service receives page names, Markdown chunks (including frontmatter) and semantic queries from all participating spaces. Review eligible spaces and the service's access and retention policies before switching. SilverBullet keeps the search indexes on its own server. The API receives no SilverBullet access token.
++
++1. Serve `ibm-granite/granite-embedding-97m-multilingual-r2` with CLS pooling and at least 768 tokens per input. The endpoint must accept POST with `model`, `input` (an array of up to two strings) and `encoding_format` set to `float`. Return one zero-based `index` and a 384-element `embedding` per item in `data`. The client normalizes each vector. Other models can require different prompts, windows and similarity thresholds.
++2. Set these environment variables on the SilverBullet server and restart it. Replace the example URL with the exact endpoint. Inject the optional `SB_EMBEDDINGS_API_KEY` as a private server secret for Bearer authentication. Keep it out of URLs, notes and Git.
++3. In **Settings → Search**, select **Granite Embedding 97M Multilingual R2 (external API)**. Check indexing in **Status**. Try a semantic query in the web UI or MCP `search` with `mode` set to `semantic`. To stop using the API, select **None** or a local model before removing the environment variables.
++
++```dotenv
++SB_EMBEDDINGS_URL=https://embedding.example.org/v1/embeddings
++SB_EMBEDDINGS_MODEL=ibm-granite/granite-embedding-97m-multilingual-r2
++SB_EMBEDDINGS_REVISION=1
++```
++
++Only the URL is required. Use HTTPS. Loopback HTTP works for testing. For HTTP over an isolated private network, explicitly set `SB_EMBEDDINGS_ALLOW_HTTP=true` and account for plaintext traffic. The client rejects redirects, URL credentials, query strings and fragments. Allow for a one-second connection timeout and a three-second request timeout.
++
++The model name can be a serving alias. Change the revision when replacing weights or changing preprocessing under the same name. Changing the URL, model name or revision invalidates the external index on restart. Rotating the key alone keeps the index. The external provider splits passages at UTF-8 boundaries within 704 bytes, including up to 176 bytes from the end of the page name and its newline. Long semantic queries use their first 704 bytes up to a character boundary. The server sends at most two inputs per request to keep CPU indexing batches short. It downloads no local tokenizer or weights.
++
+ ## Space size
+ Once a model is configured, spaces with up to 5,000 Markdown pages are eligible for semantic search by default. Larger spaces require explicit opt-in. A space that grows past this threshold keeps its existing semantic search and shows a warning about relevance. 5,000 is a default policy threshold, not a hard page limit. Full-text search remains available.
+ 
+diff --git a/plug-api/ui/search_admin_components.test.ts b/plug-api/ui/search_admin_components.test.ts
+index 3973cb5..747cedb 100644
+--- a/plug-api/ui/search_admin_components.test.ts
++++ b/plug-api/ui/search_admin_components.test.ts
+@@ -110,6 +110,26 @@ test("the picker lists the offered models in catalog order", () => {
+   expect(html).toContain("by IBM, Apache-2.0 license.");
+ });
+ 
++test("the remote model has a privacy notice instead of download sizes", () => {
++  const api = {
++    ...e5,
++    id: "remote-granite-97m-r2",
++    displayName: "Granite (external API)",
++    notice: "Text goes to the embedding service.",
++  };
++  const html = render(
++    h(SearchModelPicker, {
++      model: { model: api.id, catalog: [api], download: null, stored: [] },
++      busy: false,
++      onSelect: () => {},
++      onRemove: () => {},
++    }),
++  );
++  expect(html).toContain("No local model download");
++  expect(html).toContain(api.notice);
++  expect(html).not.toContain("Memory about");
++});
++
+ test("a stored model not in use can be removed", () => {
+   const model: SearchModelState = {
+     model: null,
+diff --git a/plug-api/ui/search_admin_format.test.ts b/plug-api/ui/search_admin_format.test.ts
+index 1187110..a4082a5 100644
+--- a/plug-api/ui/search_admin_format.test.ts
++++ b/plug-api/ui/search_admin_format.test.ts
+@@ -100,6 +100,21 @@ test("changing the model only asks when spaces use it", () => {
+   expect(modelChangeConfirmText(null, e5, 1)).toContain("488 MB");
+ });
+ 
++test("switching to remote inference warns about sending content", () => {
++  const api = {
++    ...e5,
++    id: "remote-granite-97m-r2",
++    displayName: "Granite (external API)",
++    notice: "Page text leaves this server.",
++  };
++  for (const from of [null, e5]) {
++    const text = modelChangeConfirmText(from, api, 2);
++    expect(text).toContain("2 spaces");
++    expect(text).toContain(api.notice);
++    expect(text).not.toContain("download");
++  }
++});
++
+ test("index sizes add up, and progress is clamped", () => {
+   expect(indexesBytes([])).toBeNull();
+   expect(indexesBytes([ready({ bytes: null })])).toBeNull();
+diff --git a/plug-api/ui/search_admin_format.ts b/plug-api/ui/search_admin_format.ts
+index 792f097..c4dc0c3 100644
+--- a/plug-api/ui/search_admin_format.ts
++++ b/plug-api/ui/search_admin_format.ts
+@@ -276,6 +276,10 @@ export function rebuildConfirmText(): string {
+   return "Are you sure you want to rebuild the search index?";
+ }
+ 
++export function isRemoteModel(model: CatalogModel): boolean {
++  return model.id === "remote-granite-97m-r2";
++}
++
+ /**
+  * The confirmation before changing the search model from `from` to `to`
+  * (null: none), given how many spaces use semantic search
+@@ -291,6 +295,9 @@ export function modelChangeConfirmText(
+   if (to === null) {
+     return `Turn off semantic search for ${spaces}?`;
+   }
++  if (isRemoteModel(to)) {
++    return `Use ${to.displayName} for ${spaces}? ${to.notice}`;
++  }
+   const download = `${to.displayName} (${formatBytes(to.downloadBytes)})`;
+   if (from === null) {
+     return `Turn on semantic search? This downloads ${download} and indexes ${spaces} in the background.`;
+diff --git a/plug-api/ui/search_model_picker.tsx b/plug-api/ui/search_model_picker.tsx
+index e564144..e4b00ca 100644
+--- a/plug-api/ui/search_model_picker.tsx
++++ b/plug-api/ui/search_model_picker.tsx
+@@ -7,12 +7,13 @@ import { Badge } from "./badge.tsx";
+ import { Button } from "./button.tsx";
+ import { Field } from "./field.tsx";
+ import { Progress } from "./progress.tsx";
+-import { Select } from "./select.tsx";
+ import {
+   downloadProgress,
+   formatAboutBytes,
+   formatBytes,
++  isRemoteModel,
+ } from "./search_admin_format.ts";
++import { Select } from "./select.tsx";
+ 
+ export type SearchModelPickerProps = {
+   model: SearchModelState;
+@@ -59,8 +60,14 @@ export function SearchModelPicker({
+           <div class="sb-search-model-name">{model.displayName}</div>
+           <div class="sb-search-model-languages">{model.languages}</div>
+           <div class="sb-search-model-size">
+-            Download {formatBytes(model.downloadBytes)} · Memory about{" "}
+-            {formatAboutBytes(model.residentBytes)}
++            {isRemoteModel(model) ? (
++              "External service · No local model download"
++            ) : (
++              <>
++                Download {formatBytes(model.downloadBytes)} · Memory about{" "}
++                {formatAboutBytes(model.residentBytes)}
++              </>
++            )}
+           </div>
+           <div class="sb-search-model-license">
+             License: {model.license} ·{" "}
+diff --git a/server-search/src/semantic/catalog.rs b/server-search/src/semantic/catalog.rs
+index 6a95952..7b83b6a 100644
+--- a/server-search/src/semantic/catalog.rs
++++ b/server-search/src/semantic/catalog.rs
+@@ -134,7 +134,7 @@ fn build_catalog() -> Vec<ModelSpec> {
+     vec![granite_97m(), e5_small()]
+ }
+ 
+-fn granite_97m() -> ModelSpec {
++pub(super) fn granite_97m() -> ModelSpec {
+     ModelSpec {
+         id: "granite-embedding-97m-multilingual-r2",
+         display_name: "Granite Embedding 97M Multilingual R2",
+@@ -286,7 +286,11 @@ pub fn offer(spec: ModelSpec) {
+ /// The models the dashboard offers: the catalog, then any [`offer`]ed one.
+ pub fn offered() -> Vec<&'static ModelSpec> {
+     let extra = EXTRA.read().unwrap_or_else(|e| e.into_inner());
+-    catalog().iter().chain(extra.iter().copied()).collect()
++    catalog()
++        .iter()
++        .chain(super::remote::configured().map(|api| &api.spec))
++        .chain(extra.iter().copied())
++        .collect()
+ }
+ 
+ /// Offered model `id` ([`offered`]).
+diff --git a/server-search/src/semantic/inference.rs b/server-search/src/semantic/inference.rs
+index bc4b589..fc414eb 100644
+--- a/server-search/src/semantic/inference.rs
++++ b/server-search/src/semantic/inference.rs
+@@ -96,6 +96,14 @@ impl Inference {
+     /// `threads` inference threads. Nothing is downloaded until
+     /// [`Inference::wait_ready`].
+     pub fn start(spec: ModelSpec, models: Arc<ModelStore>, threads: usize) -> Arc<Inference> {
++        if spec.id == super::remote::ID {
++            // Create and drop the blocking client on the inference thread.
++            let loader: Loader = Box::new(|| {
++                let api = super::remote::configured().ok_or("Embedding API is not configured")?;
++                Ok(Arc::new(api.connect()?))
++            });
++            return Inference::spawn(spec, None, loader, IDLE_UNLOAD);
++        }
+         if std::env::var_os(CANDLE_THREADS).is_none() {
+             tracing::warn!(
+                 "Semantic search: {CANDLE_THREADS} isn't set (limit_candle_threads didn't run at startup), so candle's own thread pool isn't capped at {THREADS} threads"
+diff --git a/server-search/src/semantic/mod.rs b/server-search/src/semantic/mod.rs
+index 6d2e98a..6c0fb03 100644
+--- a/server-search/src/semantic/mod.rs
++++ b/server-search/src/semantic/mod.rs
+@@ -15,6 +15,7 @@ pub mod index;
+ pub mod inference;
+ pub mod lease;
+ pub mod models;
++mod remote;
+ pub mod service;
+ pub mod sink;
+ pub mod size;
+diff --git a/server-search/src/semantic/remote.rs b/server-search/src/semantic/remote.rs
+new file mode 100644
+index 0000000..afb2b34
+--- /dev/null
++++ b/server-search/src/semantic/remote.rs
+@@ -0,0 +1,209 @@
++//! Optional server-admin configured OpenAI-compatible Granite endpoint.
++//! Only the public model spec reaches the dashboard and persisted index.
++use std::io::Read;
++use std::sync::OnceLock;
++use std::time::Duration;
++
++use reqwest::{blocking::Client, redirect::Policy, Url};
++use serde::Deserialize;
++use sha2::{Digest, Sha256};
++
++use super::catalog::{granite_97m, ModelSpec};
++use super::embed::{l2_normalize, EmbedError, EmbedKind, Embedder};
++
++pub(super) const ID: &str = "remote-granite-97m-r2";
++// Leave space for special tokens in a TEI instance limited to 768 tokens.
++// Granite's byte-level vocabulary can fall back to individual UTF-8 bytes.
++pub(super) const INPUT_BYTES: usize = 704;
++pub(super) const INDEX_BATCH: usize = 2;
++const MAX_RESPONSE: u64 = 1024 * 1024;
++
++pub(super) struct Config {
++    pub spec: ModelSpec,
++    url: Url,
++    model: String,
++    key: Option<String>,
++}
++
++fn endpoint(raw: &str, allow_http: bool) -> Option<Url> {
++    let url = Url::parse(raw).ok()?;
++    let local = matches!(url.host_str()?, "127.0.0.1" | "[::1]" | "localhost");
++    let permitted = url.scheme() == "https" || (url.scheme() == "http" && (local || allow_http));
++    (permitted
++        && url.username().is_empty()
++        && url.password().is_none()
++        && url.query().is_none()
++        && url.fragment().is_none())
++    .then_some(url)
++}
++
++fn fingerprint(url: &Url, model: &str, revision: &str) -> String {
++    let key = format!("granite-api-v2\0{url}\0{model}\0{revision}");
++    format!("{:x}", Sha256::digest(key.as_bytes()))
++}
++
++pub(super) fn configured() -> Option<&'static Config> {
++    static CONFIG: OnceLock<Option<Config>> = OnceLock::new();
++    CONFIG.get_or_init(|| {
++        let raw = std::env::var("SB_EMBEDDINGS_URL").ok()?;
++        let allow_http = std::env::var("SB_EMBEDDINGS_ALLOW_HTTP").as_deref() == Ok("true");
++        let Some(url) = endpoint(&raw, allow_http) else {
++            tracing::warn!("Ignoring invalid or insecure SB_EMBEDDINGS_URL");
++            return None;
++        };
++        let mut spec = granite_97m();
++        let model = std::env::var("SB_EMBEDDINGS_MODEL").unwrap_or_else(|_| spec.repo.into());
++        let revision = std::env::var("SB_EMBEDDINGS_REVISION").unwrap_or_default();
++        let key = std::env::var("SB_EMBEDDINGS_API_KEY").ok().filter(|s| !s.is_empty());
++        spec.id = ID;
++        spec.display_name = "Granite Embedding 97M Multilingual R2 (external API)";
++        spec.notice = "Page names, Markdown passages and semantic queries are sent to the configured embedding service.";
++        spec.files.clear();
++        spec.resident_bytes = 0;
++        // ModelSpec uses static strings. Allocate once for the process lifetime.
++        spec.revision = fingerprint(&url, &model, &revision).leak();
++        Some(Config { spec, url, model, key })
++    }).as_ref()
++}
++
++impl Config {
++    pub(super) fn connect(&'static self) -> Result<Remote, String> {
++        let client = Client::builder()
++            .redirect(Policy::none())
++            .connect_timeout(Duration::from_secs(1))
++            .timeout(crate::limits::DEADLINE)
++            .build()
++            .map_err(|_| "Could not create the embedding API client")?;
++        Ok(Remote { api: self, client })
++    }
++}
++
++pub(super) struct Remote {
++    api: &'static Config,
++    client: Client,
++}
++
++#[derive(Deserialize)]
++struct Response {
++    data: Vec<Row>,
++}
++
++#[derive(Deserialize)]
++struct Row {
++    index: usize,
++    embedding: Vec<f32>,
++}
++
++fn invalid() -> EmbedError {
++    EmbedError::Run("Invalid embedding API response".into())
++}
++
++fn decode(bytes: &[u8], count: usize, dim: usize) -> Result<Vec<Vec<f32>>, EmbedError> {
++    let Response { mut data } = serde_json::from_slice(bytes).map_err(|_| invalid())?;
++    if data.len() != count {
++        return Err(invalid());
++    }
++    data.sort_unstable_by_key(|row| row.index);
++    data.into_iter()
++        .enumerate()
++        .map(|(i, mut row)| {
++            if row.index != i || row.embedding.len() != dim {
++                return Err(invalid());
++            }
++            l2_normalize(&mut row.embedding)?;
++            Ok(row.embedding)
++        })
++        .collect()
++}
++
++impl Embedder for Remote {
++    fn spec(&self) -> &ModelSpec {
++        &self.api.spec
++    }
++
++    fn fit(&self, text: &str) -> usize {
++        super::chunk::floor_char_boundary(text, INPUT_BYTES)
++    }
++
++    fn embed(&self, texts: &[&str], _kind: EmbedKind) -> Result<Vec<Vec<f32>>, EmbedError> {
++        if texts.is_empty() {
++            return Ok(Vec::new());
++        }
++        // Granite uses the same unprefixed input for queries and passages.
++        let input: Vec<_> = texts.iter().map(|s| &s[..self.fit(s)]).collect();
++        let mut request = self
++            .client
++            .post(self.api.url.clone())
++            .json(&serde_json::json!({
++                "model": self.api.model, "input": input, "encoding_format": "float"
++            }));
++        if let Some(key) = &self.api.key {
++            request = request.bearer_auth(key);
++        }
++        // Errors reach users. Never include the URL, provider body or raw request errors.
++        let response = request
++            .send()
++            .map_err(|_| EmbedError::Run("Embedding API request failed".into()))?;
++        if !response.status().is_success() {
++            return Err(EmbedError::Run(format!(
++                "Embedding API HTTP {}",
++                response.status().as_u16()
++            )));
++        }
++        let mut bytes = Vec::new();
++        response
++            .take(MAX_RESPONSE + 1)
++            .read_to_end(&mut bytes)
++            .map_err(|_| invalid())?;
++        if bytes.len() as u64 > MAX_RESPONSE {
++            return Err(invalid());
++        }
++        decode(&bytes, input.len(), self.spec().dim)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn only_trusted_endpoints_and_no_inline_credentials() {
++        for url in [
++            "file:///tmp/test",
++            "http://host/api",
++            "https://key@host",
++            "https://host/?key=test",
++            "https://host/#frag",
++        ] {
++            assert!(endpoint(url, false).is_none());
++        }
++        assert!(endpoint("http://embedding:8080/v1/embeddings", true).is_some());
++        assert!(endpoint("http://127.0.0.1:8000/v1/embeddings", false).is_some());
++        assert!(endpoint("https://host/v1/embeddings", false).is_some());
++    }
++
++    #[test]
++    fn index_depends_on_endpoint_model_and_revision() {
++        let url = Url::parse("https://host/v1/embeddings").unwrap();
++        let base = fingerprint(&url, "a", "1");
++        assert_ne!(base, fingerprint(&url, "a", "2"));
++        assert_ne!(base, fingerprint(&url, "b", "1"));
++        assert_ne!(base, fingerprint(&url.join("/other").unwrap(), "a", "1"));
++    }
++
++    #[test]
++    fn malformed_vectors_cannot_enter_the_index() {
++        let row = br#"{"data":[{"index":0,"embedding":[1,2]}]}"#;
++        assert!(decode(row, 1, 384).is_err());
++        assert!(decode(row, 2, 2).is_err());
++        assert!(decode(br#"{"data":[{"index":0,"embedding":[0]}]}"#, 1, 1).is_err());
++        assert!(decode(
++            br#"{"data":[{"index":0,"embedding":[1]},{"index":0,"embedding":[1]}]}"#,
++            2,
++            1
++        )
++        .is_err());
++        assert!(decode(br#"{"data":[{"index":1,"embedding":[1]}]}"#, 1, 1).is_err());
++        assert!(decode(b"private text", 1, 1).is_err());
++    }
++}
+diff --git a/server-search/src/semantic/sink.rs b/server-search/src/semantic/sink.rs
+index fcaae7a..8403ee2 100644
+--- a/server-search/src/semantic/sink.rs
++++ b/server-search/src/semantic/sink.rs
+@@ -221,6 +221,16 @@ impl SemanticSink {
+         }
+     }
+ 
++    fn page_prefix(&self, path: &str) -> String {
++        let head = passage_head(path);
++        if self.inference.spec().id == super::remote::ID {
++            // Keep the end of deep paths, reserving most of the window for text.
++            let start = head.len().saturating_sub(super::remote::INPUT_BYTES / 4);
++            return head[head.ceil_char_boundary(start)..].to_owned();
++        }
++        head
++    }
++
+     /// Chunks of each upsert's text (capped at [`MAX_PAGE_TEXT`]), cut so
+     /// every passage fits one window. One job per page, so a query waits
+     /// behind at most one page's chunking.
+@@ -231,7 +241,7 @@ impl SemanticSink {
+         pages
+             .iter()
+             .map(|(path, text, _)| {
+-                let head = passage_head(path);
++                let head = self.page_prefix(path);
+                 let text = text[..floor_char_boundary(text, MAX_PAGE_TEXT)].to_string();
+                 self.inference
+                     .run_index(move |model| {
+@@ -244,7 +254,7 @@ impl SemanticSink {
+             .collect()
+     }
+ 
+-    /// Vectors for `texts`, [`INDEX_TEXTS`] per job so queries never wait
++    /// Vectors for `texts`, at most [`INDEX_TEXTS`] per job so queries never wait
+     /// long. The texts are embedded shortest first, so each job (one forward
+     /// batch) holds texts of similar length and little padding: in apply
+     /// order about half of every batch was padding, sorted about a fifth.
+@@ -259,7 +269,12 @@ impl SemanticSink {
+         // Bytes stand in for tokens: close enough to group similar lengths.
+         order.sort_by_key(|&i| texts[i].len());
+         let mut out = vec![Vec::new(); texts.len()];
+-        for slots in order.chunks(INDEX_TEXTS) {
++        let batch_size = if self.inference.spec().id == super::remote::ID {
++            super::remote::INDEX_BATCH
++        } else {
++            INDEX_TEXTS
++        };
++        for slots in order.chunks(batch_size) {
+             let batch: Vec<String> = slots.iter().map(|&i| texts[i].clone()).collect();
+             let vectors = self
+                 .inference
+@@ -342,7 +357,7 @@ impl IndexSink for SemanticSink {
+                     .map(|(j, c)| match known.get(&c.hash) {
+                         Some(v) => Some((*v).clone()),
+                         None => {
+-                            todo.push(format!("{}{}", passage_head(path), c.text));
++                            todo.push(format!("{}{}", self.page_prefix(path), c.text));
+                             slots.push((i, j));
+                             None
+                         }
+diff --git a/server-search/tests/remote_embeddings.rs b/server-search/tests/remote_embeddings.rs
+new file mode 100644
+index 0000000..5a5c75d
+--- /dev/null
++++ b/server-search/tests/remote_embeddings.rs
+@@ -0,0 +1,145 @@
++#![cfg(feature = "semantic")]
++
++use std::io::{BufRead, BufReader, Read, Write};
++use std::net::TcpListener;
++use std::process::Command;
++use std::sync::Arc;
++use std::time::Duration;
++
++use serde_json::{json, Value};
++use silverbullet_server_search::semantic::{
++    catalog, download::ModelStore, inference::Inference, sink::SemanticSink,
++};
++use silverbullet_server_search::{Change, FileStamp, IndexSink, Location, RequestCx};
++
++#[test]
++fn remote_index_and_query() {
++    // Isolate the server's process-wide configuration from other tests.
++    if std::env::var_os("SB_TEST_EMBEDDING_CHILD").is_some() {
++        exercise_worker();
++        return;
++    }
++    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
++    let url = format!("http://{}/v1/embeddings", listener.local_addr().unwrap());
++    let mock = std::thread::spawn(move || {
++        let mut received = 0;
++        for step in 0..7 {
++            let (mut socket, _) = listener.accept().unwrap();
++            socket
++                .set_read_timeout(Some(Duration::from_secs(5)))
++                .unwrap();
++            let mut input = BufReader::new(&mut socket);
++            let headers: Vec<_> = input
++                .by_ref()
++                .lines()
++                .map(|line| line.unwrap().to_lowercase())
++                .take_while(|line| !line.is_empty())
++                .collect();
++            assert_eq!(headers[0], "post /v1/embeddings http/1.1");
++            assert!(headers
++                .iter()
++                .any(|h| h == "authorization: bearer test-only"));
++            let size = headers
++                .iter()
++                .find_map(|h| h.strip_prefix("content-length: "))
++                .unwrap();
++            let mut bytes = vec![0; size.parse().unwrap()];
++            input.read_exact(&mut bytes).unwrap();
++            let body: Value = serde_json::from_slice(&bytes).unwrap();
++            assert_eq!(body["model"], "granite-alias");
++            assert_eq!(body["encoding_format"], "float");
++            let texts = body["input"].as_array().unwrap();
++            assert!((1..=2).contains(&texts.len()));
++            let mut rows = Vec::new();
++            for (index, text) in texts.iter().enumerate() {
++                let mut vector = vec![0.0; 384];
++                let axis = match (step, text.as_str().unwrap()) {
++                    (0, "报告\n支付超时") | (1, "付款没响应") => 0,
++                    (0, "其他\n天气") | (2, "报告\n改为天气") => 1,
++                    (3, "错误") => 2,
++                    (4..=6, input) => {
++                        assert!(input.len() <= 704);
++                        let (head, text) = input.split_once('\n').unwrap();
++                        assert!(head.ends_with("长文"));
++                        assert!(text.chars().all(|c| c == '测'));
++                        received += text.chars().count();
++                        1
++                    }
++                    _ => panic!("unexpected input"),
++                };
++                vector[axis] = 2.0;
++                rows.push(json!({"index":index,"embedding":vector}));
++            }
++            rows.reverse();
++            let (status, reply) = if step == 3 {
++                ("401 Unauthorized", "private text test-only".to_string())
++            } else {
++                ("200 OK", json!({"data": rows}).to_string())
++            };
++            write!(
++                socket,
++                "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}",
++                reply.len()
++            )
++            .unwrap();
++        }
++        assert_eq!(received, 800);
++    });
++    let status = Command::new(std::env::current_exe().unwrap())
++        .args(["--exact", "remote_index_and_query"])
++        .env("SB_TEST_EMBEDDING_CHILD", "1")
++        .env("SB_EMBEDDINGS_URL", url)
++        .env("SB_EMBEDDINGS_MODEL", "granite-alias")
++        .env("SB_EMBEDDINGS_API_KEY", "test-only")
++        .status()
++        .unwrap();
++    assert!(status.success());
++    mock.join().unwrap();
++}
++
++fn exercise_worker() {
++    let spec = catalog::resolve("remote-granite-97m-r2").unwrap();
++    assert_eq!(spec.download_bytes(), 0);
++    assert!(!format!("{spec:?}").contains("test-only"));
++    let dir = tempfile::tempdir().unwrap();
++    let models = dir.path().join("models");
++    let inference = Inference::start(spec.clone(), Arc::new(ModelStore::new(models.clone())), 1);
++    let rt = tokio::runtime::Builder::new_current_thread()
++        .enable_time()
++        .build()
++        .unwrap();
++    rt.block_on(inference.wait_ready()).unwrap();
++    let sink = SemanticSink::open(&Location::Memory, inference.clone());
++    let note = |name: &str, body: &str| Change::Upsert {
++        path: name.into(),
++        text: body.into(),
++        stamp: FileStamp {
++            modified: 1,
++            size: body.len() as u64,
++        },
++    };
++    let notes = [note("报告.md", "支付超时"), note("其他.md", "天气")];
++    sink.apply(&notes).unwrap();
++    sink.apply(&notes).unwrap(); // Unchanged chunks reuse their vectors.
++    let query = |text: &str| {
++        rt.block_on(inference.embed_query(text, &RequestCx::unlimited(Duration::from_secs(5))))
++    };
++    let vector = query("付款没响应").unwrap();
++    assert_eq!(vector[0], 1.0);
++    let hits = || {
++        sink.read()
++            .nearest(&vector, &|_| true, spec.thresholds.search_min, 5)
++    };
++    assert_eq!(hits().len(), 1);
++    assert_eq!(hits()[0].path, "报告.md");
++    sink.apply(&[note("报告.md", "改为天气")]).unwrap();
++    assert!(hits().is_empty());
++    let error = query("错误").unwrap_err().to_string();
++    assert!(error.contains("401"));
++    assert!(!error.contains("private") && !error.contains("test-only"));
++    let path = format!("{}长文.md", "目录/".repeat(30));
++    sink.apply(&[note(&path, &"测".repeat(800))]).unwrap();
++    assert_eq!(sink.read().get(&path).unwrap().chunks.len(), 5);
++    assert!(!models.exists());
++    inference.stop();
++}
