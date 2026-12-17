@@ -12,6 +12,10 @@ use super::catalog::{granite_97m, ModelSpec};
 use super::embed::{l2_normalize, EmbedError, EmbedKind, Embedder};
 
 pub(super) const ID: &str = "remote-granite-97m-r2";
+// Leave space for special tokens in a TEI instance limited to 768 tokens.
+// Granite's byte-level vocabulary can fall back to individual UTF-8 bytes.
+pub(super) const INPUT_BYTES: usize = 704;
+pub(super) const INDEX_BATCH: usize = 2;
 const MAX_RESPONSE: u64 = 1024 * 1024;
 
 pub(super) struct Config {
@@ -34,7 +38,7 @@ fn endpoint(raw: &str, allow_http: bool) -> Option<Url> {
 }
 
 fn fingerprint(url: &Url, model: &str, revision: &str) -> String {
-    let key = format!("granite-api-v1\0{url}\0{model}\0{revision}");
+    let key = format!("granite-api-v2\0{url}\0{model}\0{revision}");
     format!("{:x}", Sha256::digest(key.as_bytes()))
 }
 
@@ -118,9 +122,7 @@ impl Embedder for Remote {
     }
 
     fn fit(&self, text: &str) -> usize {
-        // Granite R2's full 32K window covers the native 1200-char chunks
-        // plus page name and the 4096-byte query limit without a tokenizer.
-        super::chunk::floor_char_boundary(text, 8192)
+        super::chunk::floor_char_boundary(text, INPUT_BYTES)
     }
 
     fn embed(&self, texts: &[&str], _kind: EmbedKind) -> Result<Vec<Vec<f32>>, EmbedError> {

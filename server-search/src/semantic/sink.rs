@@ -221,6 +221,16 @@ impl SemanticSink {
         }
     }
 
+    fn page_prefix(&self, path: &str) -> String {
+        let head = passage_head(path);
+        if self.inference.spec().id == super::remote::ID {
+            // Keep the end of deep paths, reserving most of the window for text.
+            let start = head.len().saturating_sub(super::remote::INPUT_BYTES / 4);
+            return head[head.ceil_char_boundary(start)..].to_owned();
+        }
+        head
+    }
+
     /// Chunks of each upsert's text (capped at [`MAX_PAGE_TEXT`]), cut so
     /// every passage fits one window. One job per page, so a query waits
     /// behind at most one page's chunking.
@@ -231,7 +241,7 @@ impl SemanticSink {
         pages
             .iter()
             .map(|(path, text, _)| {
-                let head = passage_head(path);
+                let head = self.page_prefix(path);
                 let text = text[..floor_char_boundary(text, MAX_PAGE_TEXT)].to_string();
                 self.inference
                     .run_index(move |model| {
@@ -244,7 +254,7 @@ impl SemanticSink {
             .collect()
     }
 
-    /// Vectors for `texts`, [`INDEX_TEXTS`] per job so queries never wait
+    /// Vectors for `texts`, at most [`INDEX_TEXTS`] per job so queries never wait
     /// long. The texts are embedded shortest first, so each job (one forward
     /// batch) holds texts of similar length and little padding: in apply
     /// order about half of every batch was padding, sorted about a fifth.
@@ -259,7 +269,12 @@ impl SemanticSink {
         // Bytes stand in for tokens: close enough to group similar lengths.
         order.sort_by_key(|&i| texts[i].len());
         let mut out = vec![Vec::new(); texts.len()];
-        for slots in order.chunks(INDEX_TEXTS) {
+        let batch_size = if self.inference.spec().id == super::remote::ID {
+            super::remote::INDEX_BATCH
+        } else {
+            INDEX_TEXTS
+        };
+        for slots in order.chunks(batch_size) {
             let batch: Vec<String> = slots.iter().map(|&i| texts[i].clone()).collect();
             let vectors = self
                 .inference
@@ -342,7 +357,7 @@ impl IndexSink for SemanticSink {
                     .map(|(j, c)| match known.get(&c.hash) {
                         Some(v) => Some((*v).clone()),
                         None => {
-                            todo.push(format!("{}{}", passage_head(path), c.text));
+                            todo.push(format!("{}{}", self.page_prefix(path), c.text));
                             slots.push((i, j));
                             None
                         }

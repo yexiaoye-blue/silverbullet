@@ -22,7 +22,8 @@ fn remote_index_and_query() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1/embeddings", listener.local_addr().unwrap());
     let mock = std::thread::spawn(move || {
-        for step in 0..4 {
+        let mut received = 0;
+        for step in 0..7 {
             let (mut socket, _) = listener.accept().unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -48,7 +49,7 @@ fn remote_index_and_query() {
             assert_eq!(body["model"], "granite-alias");
             assert_eq!(body["encoding_format"], "float");
             let texts = body["input"].as_array().unwrap();
-            assert_eq!(texts.len(), if step == 0 { 2 } else { 1 });
+            assert!((1..=2).contains(&texts.len()));
             let mut rows = Vec::new();
             for (index, text) in texts.iter().enumerate() {
                 let mut vector = vec![0.0; 384];
@@ -56,6 +57,14 @@ fn remote_index_and_query() {
                     (0, "报告\n支付超时") | (1, "付款没响应") => 0,
                     (0, "其他\n天气") | (2, "报告\n改为天气") => 1,
                     (3, "错误") => 2,
+                    (4..=6, input) => {
+                        assert!(input.len() <= 704);
+                        let (head, text) = input.split_once('\n').unwrap();
+                        assert!(head.ends_with("长文"));
+                        assert!(text.chars().all(|c| c == '测'));
+                        received += text.chars().count();
+                        1
+                    }
                     _ => panic!("unexpected input"),
                 };
                 vector[axis] = 2.0;
@@ -74,6 +83,7 @@ fn remote_index_and_query() {
             )
             .unwrap();
         }
+        assert_eq!(received, 800);
     });
     let status = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "remote_index_and_query"])
@@ -127,6 +137,9 @@ fn exercise_worker() {
     let error = query("错误").unwrap_err().to_string();
     assert!(error.contains("401"));
     assert!(!error.contains("private") && !error.contains("test-only"));
+    let path = format!("{}长文.md", "目录/".repeat(30));
+    sink.apply(&[note(&path, &"测".repeat(800))]).unwrap();
+    assert_eq!(sink.read().get(&path).unwrap().chunks.len(), 5);
     assert!(!models.exists());
     inference.stop();
 }
