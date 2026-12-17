@@ -15,6 +15,7 @@ pub mod index;
 pub mod inference;
 pub mod lease;
 pub mod models;
+mod remote;
 pub mod service;
 pub mod sink;
 pub mod size;

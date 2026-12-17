@@ -110,6 +110,26 @@ test("the picker lists the offered models in catalog order", () => {
   expect(html).toContain("by IBM, Apache-2.0 license.");
 });
 
+test("the remote model has a privacy notice instead of download sizes", () => {
+  const api = {
+    ...e5,
+    id: "remote-granite-97m-r2",
+    displayName: "Granite (external API)",
+    notice: "Text goes to the embedding service.",
+  };
+  const html = render(
+    h(SearchModelPicker, {
+      model: { model: api.id, catalog: [api], download: null, stored: [] },
+      busy: false,
+      onSelect: () => {},
+      onRemove: () => {},
+    }),
+  );
+  expect(html).toContain("No local model download");
+  expect(html).toContain(api.notice);
+  expect(html).not.toContain("Memory about");
+});
+
 test("a stored model not in use can be removed", () => {
   const model: SearchModelState = {
     model: null,

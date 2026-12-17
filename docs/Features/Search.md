@@ -45,12 +45,12 @@ Where the index lives:
 * On a site served with `silverbullet publish`, in memory only, rebuilt each time the server starts. Such a site has no semantic search. See [[Publishing#Search]].
 
 # Semantic search
-When enabled (default off), SilverBullet offers semantic search — search based on meaning. It runs an embedding model on the server itself (in Desktop, on your computer). Beyond downloading the model, no data leaves your server/desktop. On a server, an administrator turns it on in the dashboard. Desktop is covered under [[#SilverBullet Desktop]].
+When enabled (default off), SilverBullet offers semantic search — search based on meaning. The two built-in models run locally on the server or desktop. This fork also supports the optional [[#External Granite API]], which sends text to a separate service. On a server, an administrator turns it on in the dashboard. Desktop is covered under [[#SilverBullet Desktop]].
 
 1. In the dashboard, open **Settings** → **Search** and choose a model.
 2. To keep a space on full-text search only, open its settings, go to **Search** and uncheck **Semantic search**.
 
-After selecting a model, it is downloaded once. Choosing a model turns semantic search on for every space by default. The dashboard asks first, saying how many spaces will build a semantic index.
+SilverBullet downloads a built-in model once when you select it. Choosing a model turns semantic search on for every space by default. The dashboard asks first, saying how many spaces will build a semantic index.
 
 Once the semantic index is ready, a **Related Pages** panel becomes available (toggle it with `Navigate: Related Pages`). It lists up to 5 content pages, each with a formatted excerpt from its closest matching passage. From [[Reference/Space Lua]], `search.related()` returns the same list (see [[API/search]]).
 
@@ -60,6 +60,25 @@ Once the semantic index is ready, a **Related Pages** panel becomes available (t
 Granite Embedding 97M Multilingual R2 (IBM, Apache-2.0) is the recommended model and comes first in the list. It finds paraphrases and pages in other languages better. Multilingual E5 Small (MIT) stays available, and a server, space or Desktop already set to it keeps using it. Switching to another model builds new semantic indexes.
 
 Semantic search is good at paraphrases, questions and other languages. For names, codes and exact wording, **All words** and **Exact phrase** stay the better choice.
+
+## External Granite API
+This fork can call a shared, OpenAI-compatible embeddings service. Build SilverBullet from this branch. The stock 3.0.1 image ignores these variables.
+
+**Privacy.** When selected, the service receives page names, Markdown chunks (including frontmatter) and semantic queries from all participating spaces. Review eligible spaces and the service's access and retention policies before switching. SilverBullet keeps the search indexes on its own server. The API receives no SilverBullet access token.
+
+1. Serve `ibm-granite/granite-embedding-97m-multilingual-r2` with CLS pooling and a full input window. The endpoint must accept POST with `model`, `input` (an array of up to 16 strings) and `encoding_format` set to `float`. Return one zero-based `index` and a 384-element `embedding` per item in `data`. The client normalizes each vector. Other models can require different prompts, windows and similarity thresholds.
+2. Set these environment variables on the SilverBullet server and restart it. Replace the example URL with the exact endpoint. Inject the optional `SB_EMBEDDINGS_API_KEY` as a private server secret for Bearer authentication. Keep it out of URLs, notes and Git.
+3. In **Settings → Search**, select **Granite Embedding 97M Multilingual R2 (external API)**. Check indexing in **Status**. Try a semantic query in the web UI or MCP `search` with `mode` set to `semantic`. To stop using the API, select **None** or a local model before removing the environment variables.
+
+```dotenv
+SB_EMBEDDINGS_URL=https://embedding.example.org/v1/embeddings
+SB_EMBEDDINGS_MODEL=ibm-granite/granite-embedding-97m-multilingual-r2
+SB_EMBEDDINGS_REVISION=1
+```
+
+Only the URL is required. Use HTTPS. Loopback HTTP works for testing. For HTTP over an isolated private network, explicitly set `SB_EMBEDDINGS_ALLOW_HTTP=true` and account for plaintext traffic. The client rejects redirects, URL credentials, query strings and fragments. Allow for a one-second connection timeout and a three-second request timeout.
+
+The model name can be a serving alias. Change the revision when replacing weights or changing preprocessing under the same name. Changing the URL, model name or revision invalidates the external index on restart. Rotating the key alone keeps the index. With this option, the server uses the 1,200-character chunk cap and an 8,192-byte per-input guard without downloading the local tokenizer or weights.
 
 ## Space size
 Once a model is configured, spaces with up to 5,000 Markdown pages are eligible for semantic search by default. Larger spaces require explicit opt-in. A space that grows past this threshold keeps its existing semantic search and shows a warning about relevance. 5,000 is a default policy threshold, not a hard page limit. Full-text search remains available.

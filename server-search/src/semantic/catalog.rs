@@ -134,7 +134,7 @@ fn build_catalog() -> Vec<ModelSpec> {
     vec![granite_97m(), e5_small()]
 }
 
-fn granite_97m() -> ModelSpec {
+pub(super) fn granite_97m() -> ModelSpec {
     ModelSpec {
         id: "granite-embedding-97m-multilingual-r2",
         display_name: "Granite Embedding 97M Multilingual R2",
@@ -286,7 +286,11 @@ pub fn offer(spec: ModelSpec) {
 /// The models the dashboard offers: the catalog, then any [`offer`]ed one.
 pub fn offered() -> Vec<&'static ModelSpec> {
     let extra = EXTRA.read().unwrap_or_else(|e| e.into_inner());
-    catalog().iter().chain(extra.iter().copied()).collect()
+    catalog()
+        .iter()
+        .chain(super::remote::configured().map(|api| &api.spec))
+        .chain(extra.iter().copied())
+        .collect()
 }
 
 /// Offered model `id` ([`offered`]).

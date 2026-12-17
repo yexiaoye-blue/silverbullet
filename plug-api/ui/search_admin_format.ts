@@ -276,6 +276,10 @@ export function rebuildConfirmText(): string {
   return "Are you sure you want to rebuild the search index?";
 }
 
+export function isRemoteModel(model: CatalogModel): boolean {
+  return model.id === "remote-granite-97m-r2";
+}
+
 /**
  * The confirmation before changing the search model from `from` to `to`
  * (null: none), given how many spaces use semantic search
@@ -290,6 +294,9 @@ export function modelChangeConfirmText(
   const spaces = plural(semanticSpaces, "space");
   if (to === null) {
     return `Turn off semantic search for ${spaces}?`;
+  }
+  if (isRemoteModel(to)) {
+    return `Use ${to.displayName} for ${spaces}? ${to.notice}`;
   }
   const download = `${to.displayName} (${formatBytes(to.downloadBytes)})`;
   if (from === null) {

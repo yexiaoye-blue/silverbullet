@@ -7,12 +7,13 @@ import { Badge } from "./badge.tsx";
 import { Button } from "./button.tsx";
 import { Field } from "./field.tsx";
 import { Progress } from "./progress.tsx";
-import { Select } from "./select.tsx";
 import {
   downloadProgress,
   formatAboutBytes,
   formatBytes,
+  isRemoteModel,
 } from "./search_admin_format.ts";
+import { Select } from "./select.tsx";
 
 export type SearchModelPickerProps = {
   model: SearchModelState;
@@ -59,8 +60,14 @@ export function SearchModelPicker({
           <div class="sb-search-model-name">{model.displayName}</div>
           <div class="sb-search-model-languages">{model.languages}</div>
           <div class="sb-search-model-size">
-            Download {formatBytes(model.downloadBytes)} · Memory about{" "}
-            {formatAboutBytes(model.residentBytes)}
+            {isRemoteModel(model) ? (
+              "External service · No local model download"
+            ) : (
+              <>
+                Download {formatBytes(model.downloadBytes)} · Memory about{" "}
+                {formatAboutBytes(model.residentBytes)}
+              </>
+            )}
           </div>
           <div class="sb-search-model-license">
             License: {model.license} ·{" "}

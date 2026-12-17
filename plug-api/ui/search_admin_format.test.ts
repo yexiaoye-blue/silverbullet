@@ -100,6 +100,21 @@ test("changing the model only asks when spaces use it", () => {
   expect(modelChangeConfirmText(null, e5, 1)).toContain("488 MB");
 });
 
+test("switching to remote inference warns about sending content", () => {
+  const api = {
+    ...e5,
+    id: "remote-granite-97m-r2",
+    displayName: "Granite (external API)",
+    notice: "Page text leaves this server.",
+  };
+  for (const from of [null, e5]) {
+    const text = modelChangeConfirmText(from, api, 2);
+    expect(text).toContain("2 spaces");
+    expect(text).toContain(api.notice);
+    expect(text).not.toContain("download");
+  }
+});
+
 test("index sizes add up, and progress is clamped", () => {
   expect(indexesBytes([])).toBeNull();
   expect(indexesBytes([ready({ bytes: null })])).toBeNull();

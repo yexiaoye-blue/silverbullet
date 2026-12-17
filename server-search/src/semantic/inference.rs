@@ -96,6 +96,14 @@ impl Inference {
     /// `threads` inference threads. Nothing is downloaded until
     /// [`Inference::wait_ready`].
     pub fn start(spec: ModelSpec, models: Arc<ModelStore>, threads: usize) -> Arc<Inference> {
+        if spec.id == super::remote::ID {
+            // Create and drop the blocking client on the inference thread.
+            let loader: Loader = Box::new(|| {
+                let api = super::remote::configured().ok_or("Embedding API is not configured")?;
+                Ok(Arc::new(api.connect()?))
+            });
+            return Inference::spawn(spec, None, loader, IDLE_UNLOAD);
+        }
         if std::env::var_os(CANDLE_THREADS).is_none() {
             tracing::warn!(
                 "Semantic search: {CANDLE_THREADS} isn't set (limit_candle_threads didn't run at startup), so candle's own thread pool isn't capped at {THREADS} threads"
