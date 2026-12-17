@@ -1,0 +1,52 @@
+name: Check SilverBullet rollout
+on:
+  schedule:
+    - cron: '41 2,8,14,20 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    if: github.repository == 'yexiaoye-blue/silverbullet' && github.ref == 'refs/heads/ci/auto-release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Compare the read-only instance version against the published patch
+        env:
+          ENDPOINT: ${{ secrets.SILVERBULLET_PROBE_URL }}
+        run: |
+          set -euo pipefail
+          test -n "$ENDPOINT"
+          gh api "repos/$GH_REPO/releases/latest" > release.json
+          curl --proto '=https' -fs --retry 3 --retry-all-errors --connect-timeout 10 --max-time 20 \
+            --max-filesize 4096 "$ENDPOINT" > instance.json
+          python3 - <<'PY'
+          import datetime, json, re, sys
+          r = json.load(open("release.json"))
+          tag = r["tag_name"]
+          current = json.load(open("instance.json"))["version"]
+          if not re.fullmatch(r"\d+\.\d+\.\d+-tei\.\d+", tag):
+              sys.exit("Invalid release tag")
+          if current.startswith(tag + "-"):
+              print("Live instance is running the published image")
+          elif current.split(".")[:2] != tag.split(".")[:2]:
+              print("Major or minor change pending manual approval")
+          elif datetime.datetime.now(datetime.timezone.utc) - datetime.datetime.fromisoformat(r["published_at"]) < datetime.timedelta(hours=2):
+              print("Allowing time for server-side checks")
+          else:
+              sys.exit("Published patch is not running on the instance")
+          PY
+      - if: failure()
+        name: Report persistent deployment failures without exposing server details
+        run: |
+          title='SilverBullet deployment check failed'
+          existing=$(gh issue list --state open --search "in:title $title" --json title -q '.[].title')
+          if ! grep -Fxq "$title" <<< "$existing"; then
+            gh issue create --title "$title" --body "Review the update service journal and $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
+          fi

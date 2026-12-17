@@ -1,0 +1,17 @@
+[Unit]
+Description=Verify and update the SilverBullet TEI image
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=@USER@
+WorkingDirectory=@ROOT@
+ExecStart=/usr/bin/python3 -uB @ROOT@/auto/update.py
+UMask=0077
+TimeoutStartSec=50min
+TimeoutStopSec=4min
+NoNewPrivileges=yes
+PrivateTmp=yes
+Nice=10
